@@ -77,12 +77,13 @@ test('does not follow symlinks', async (t) => {
   }
   const dir = mkdtempSync(join(tmpdir(), 'dsh-trust-center-files-'))
   try {
+    mkdirSync(join(dir, 'links'))
     writeFileSync(join(dir, 'SKILL.md'), 'Use the linked file.\n', 'utf8')
     writeFileSync(join(dir, 'target.md'), 'target', 'utf8')
-    symlinkSync(join(dir, 'target.md'), join(dir, 'link.md'))
+    symlinkSync(join(dir, 'target.md'), join(dir, 'links', 'link.md'))
     const result = await collectSkillFiles({
       entryPath: join(dir, 'SKILL.md'),
-      content: '`link.md`',
+      content: '`links/link.md`',
     })
     assert.equal(result.files.length, 0)
     assert.ok(result.warnings.some((item) => item.code === 'skill-reference-symlink'))
