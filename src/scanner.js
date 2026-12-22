@@ -50,6 +50,11 @@ export const LIMITATIONS = Object.freeze([
     en: 'Skills are scanned for registered workspaces; project directories not registered as workspaces are not included.',
   },
   {
+    code: 'skill-entry-only',
+    zh: 'Skill 扫描只读取 Skill 入口文件；正文中引用的其他本地文件（例如模板）不会被读取或快照。',
+    en: 'Skill scanning reads only the Skill entry file; other local files referenced by the body (for example templates) are not read or snapshotted.',
+  },
+  {
     code: 'no-blocking',
     zh: '本插件只读展示，不会自动禁用 MCP 服务器或 Skill。',
     en: 'This plugin is read-only and never disables an MCP server or Skill automatically.',
@@ -202,6 +207,13 @@ export async function scanHarness(ctx, {
     for (const item of loaded) {
       try {
         skillResults.push(scanSkill(item.summary, item.definition))
+        const references = findLocalFileReferences(item.definition?.content)
+        if (references.length > 0) {
+          warnings.push(warn(
+            'skill-references-not-scanned',
+            `${item.summary?.name ?? 'unknown'}: ${references.length} local file reference(s) were not read; only the Skill entry file is scanned.`,
+          ))
+        }
       } catch (error) {
         skillFailures += 1
         warnings.push(warn('skills-scan-failed', `${item.summary?.name ?? 'unknown'}: ${errorText(error)}`))
@@ -393,6 +405,20 @@ function safeGet(ctx, name) {
 
 function warn(code, message) {
   return { code, message }
+}
+
+function findLocalFileReferences(content) {
+  if (typeof content !== 'string' || content.length === 0) return []
+  const withoutRemote = content
+    .replace(/https?:\/\/[^\s)\]>]+/gi, ' ')
+    .replace(/mailto:[^\s)\]>]+/gi, ' ')
+  const references = new Set()
+  const pattern = /(?:^|[\s`'"(\[])((?:\.{0,2}[\\/])?[A-Za-z0-9._-]+(?:[\\/][A-Za-z0-9._ -]+)+\.[A-Za-z0-9]{1,10})(?=$|[\s`'")\],.;:])/gm
+  for (const match of withoutRemote.matchAll(pattern)) {
+    const reference = match[1].trim()
+    if (reference.length > 0 && !reference.includes('://')) references.add(reference)
+  }
+  return [...references]
 }
 
 function errorText(error) {

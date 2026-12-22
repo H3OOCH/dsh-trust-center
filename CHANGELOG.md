@@ -1,4 +1,8 @@
-﻿# Changelog
+# Changelog
+
+## Unreleased
+
+- Report local files referenced by a Skill body as **not scanned**; Skill scanning still reads only the entry file.
 
 ## 0.2.2 — 2026-11-06
 
