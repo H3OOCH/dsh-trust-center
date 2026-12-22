@@ -16,13 +16,15 @@ import {
   scanMcpServer,
   scanMcpTool,
   scanSkill,
+  skillDriftFindings,
   summarizeFindings,
 } from './heuristics.js'
-import { fingerprintTools } from './fingerprint.js'
+import { fingerprintSkill, fingerprintTools } from './fingerprint.js'
+import { collectSkillFiles } from './skill-files.js'
 import { displayPath, estimateTokens, truncate, utf8Bytes } from './util.js'
 
 export const PRODUCT = 'dsh-trust-center'
-export const REPORT_VERSION = 1
+export const REPORT_VERSION = 2
 export const DEFAULT_SKILL_LIMIT = 80
 export const DEFAULT_MCP_LIMIT = 250
 export const DEFAULT_TIMEOUT_MS = 10_000
@@ -50,9 +52,9 @@ export const LIMITATIONS = Object.freeze([
     en: 'Skills are scanned for registered workspaces; project directories not registered as workspaces are not included.',
   },
   {
-    code: 'skill-entry-only',
-    zh: 'Skill 扫描只读取 Skill 入口文件；正文中引用的其他本地文件（例如模板）不会被读取或快照。',
-    en: 'Skill scanning reads only the Skill entry file; other local files referenced by the body (for example templates) are not read or snapshotted.',
+    code: 'skill-reference-scope',
+    zh: 'Skill 只跟随 Skill 目录内、正文中引用的相对本地文件；绝对路径、目录外、符号链接、二进制、超大文件和无法读取的引用不会扫描，并会告警。',
+    en: 'Skill scanning follows only relative local files referenced by the entry body that stay inside the Skill directory; absolute paths, out-of-root paths, symlinks, binary files, oversized files, and unreadable references are skipped with a warning.',
   },
   {
     code: 'no-blocking',
@@ -65,7 +67,7 @@ export const LIMITATIONS = Object.freeze([
  * Collect and score the active MCP/Skill surfaces.
  *
  * @param {object} ctx - Host Cordis context.
- * @param {{now?: number, maxSkills?: number, maxMcpTools?: number, timeoutMs?: number, driftTracker?: {observe: Function}}} [options]
+ * @param {{now?: number, maxSkills?: number, maxMcpTools?: number, timeoutMs?: number, driftTracker?: {observe: Function}, skillDriftTracker?: {observe: Function}}} [options]
  * @returns {Promise<Record<string, any>>}
  */
 export async function scanHarness(ctx, {
@@ -74,6 +76,7 @@ export async function scanHarness(ctx, {
   maxMcpTools = DEFAULT_MCP_LIMIT,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   driftTracker,
+  skillDriftTracker,
 } = {}) {
   const started = now
   const warnings = []
@@ -154,6 +157,7 @@ export async function scanHarness(ctx, {
   const skillMap = new Map()
   let skillFailures = 0
   let skillResults = []
+  const skillFingerprints = []
   let skillTotal = 0
   if (skills !== undefined && typeof skills.list === 'function' && typeof skills.get === 'function') {
     skillsAvailable = true
@@ -195,10 +199,21 @@ export async function scanHarness(ctx, {
         const definition = await skills.get(entry.summary.name, {
           ...(entry.cwd === undefined ? {} : { cwd: entry.cwd }),
         })
-        return { summary: entry.summary, definition: definition ?? { ...entry.summary, content: '' } }
+        const resolved = definition ?? { ...entry.summary, content: '' }
+        let fileResult = { files: [], warnings: [] }
+        try {
+          fileResult = await collectSkillFiles({
+            entryPath: entry.summary?.path ?? resolved?.path,
+            content: resolved?.content,
+            name: entry.summary?.name ?? resolved?.name,
+          })
+        } catch (error) {
+          warnings.push(warn('skill-files-scan-failed', `${entry.summary?.name ?? 'unknown'}: ${errorText(error)}`))
+        }
+        return { summary: entry.summary, definition: resolved, files: fileResult.files, fileWarnings: fileResult.warnings }
       } catch (error) {
         skillFailures += 1
-        return { summary: entry.summary, definition: { ...entry.summary, content: '' }, error }
+        return { summary: entry.summary, definition: { ...entry.summary, content: '' }, files: [], fileWarnings: [], error }
       }
     })
     if (skillFailures > 0) {
@@ -206,14 +221,18 @@ export async function scanHarness(ctx, {
     }
     for (const item of loaded) {
       try {
-        skillResults.push(scanSkill(item.summary, item.definition))
-        const references = findLocalFileReferences(item.definition?.content)
-        if (references.length > 0) {
-          warnings.push(warn(
-            'skill-references-not-scanned',
-            `${item.summary?.name ?? 'unknown'}: ${references.length} local file reference(s) were not read; only the Skill entry file is scanned.`,
-          ))
+        skillResults.push(scanSkill(item.summary, item.definition, item.files))
+        for (const fileWarning of item.fileWarnings ?? []) {
+          warnings.push(warn(fileWarning.code, fileWarning.message))
         }
+        skillFingerprints.push(fingerprintSkill({
+          key: `${item.summary?.name ?? 'unknown-skill'}\u0000${item.summary?.source ?? ''}\u0000${item.summary?.path ?? ''}`,
+          name: item.summary?.name ?? item.definition?.name ?? 'unknown-skill',
+          description: item.definition?.description ?? item.summary?.description ?? '',
+          whenToUse: item.definition?.whenToUse ?? item.summary?.whenToUse ?? '',
+          content: item.definition?.content ?? '',
+          files: item.files,
+        }))
       } catch (error) {
         skillFailures += 1
         warnings.push(warn('skills-scan-failed', `${item.summary?.name ?? 'unknown'}: ${errorText(error)}`))
@@ -222,6 +241,16 @@ export async function scanHarness(ctx, {
     for (const result of skillResults) findings.push(...result.findings)
   } else {
     warnings.push(warn('skills-service-unavailable', 'The skills service is not mounted; Skills were not scanned.'))
+  }
+
+  let skillDrift
+  if (skillDriftTracker !== undefined && typeof skillDriftTracker?.observe === 'function') {
+    try {
+      skillDrift = skillDriftTracker.observe(skillFingerprints, now)
+      findings.push(...skillDriftFindings(skillDrift))
+    } catch (error) {
+      warnings.push(warn('skill-drift-scan-failed', errorText(error)))
+    }
   }
 
   const finalized = finalizeFindings(findings, MAX_FINDINGS)
@@ -264,6 +293,7 @@ export async function scanHarness(ctx, {
       },
     },
     drift,
+    ...(skillDrift === undefined ? {} : { skillDrift }),
     mcp: {
       servers: [...servers.values()]
         .map((server) => ({
@@ -330,6 +360,16 @@ export function formatReportZh(report) {
   }
   if (report.drift?.status === 'changed') {
     lines.push('', `工具指纹变化（仅内存基线）：${report.drift.changed?.length ?? 0} 个变更 · ${report.drift.added?.length ?? 0} 个新增 · ${report.drift.removed?.length ?? 0} 个移除。重启 Host 后基线会重置。`)
+  }
+  if (report.skillDrift?.status === 'changed') {
+    const changed = report.skillDrift.changed ?? []
+    const files = changed.flatMap((item) => [
+      ...(item.changedFiles ?? []).map((file) => `${item.name}:${file.path}`),
+      ...(item.addedFiles ?? []).map((file) => `${item.name}:${file.path}`),
+      ...(item.removedFiles ?? []).map((file) => `${item.name}:${file.path}`),
+    ])
+    lines.push('', `Skill 指纹变化（仅内存基线）：${changed.length} 个 Skill 变更 · ${report.skillDrift.added?.length ?? 0} 个新增 · ${report.skillDrift.removed?.length ?? 0} 个移除。`)
+    if (files.length > 0) lines.push(`- 变化文件：${files.slice(0, 12).join(' · ')}`)
   }
   lines.push('', '覆盖范围与限制：')
   for (const limitation of report.limitations) lines.push(`- ${limitation.zh}`)
@@ -405,20 +445,6 @@ function safeGet(ctx, name) {
 
 function warn(code, message) {
   return { code, message }
-}
-
-function findLocalFileReferences(content) {
-  if (typeof content !== 'string' || content.length === 0) return []
-  const withoutRemote = content
-    .replace(/https?:\/\/[^\s)\]>]+/gi, ' ')
-    .replace(/mailto:[^\s)\]>]+/gi, ' ')
-  const references = new Set()
-  const pattern = /(?:^|[\s`'"(\[])((?:\.{0,2}[\\/])?[A-Za-z0-9._-]+(?:[\\/][A-Za-z0-9._ -]+)+\.[A-Za-z0-9]{1,10})(?=$|[\s`'")\],.;:])/gm
-  for (const match of withoutRemote.matchAll(pattern)) {
-    const reference = match[1].trim()
-    if (reference.length > 0 && !reference.includes('://')) references.add(reference)
-  }
-  return [...references]
 }
 
 function errorText(error) {

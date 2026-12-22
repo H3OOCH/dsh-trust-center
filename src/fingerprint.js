@@ -71,6 +71,123 @@ export function fingerprintTools(schemas) {
 }
 
 /**
+ * Fingerprint one Skill surface: entry metadata/body plus the hashes of any
+ * safely resolved referenced files. The fingerprint stores no text.
+ * @param {{key?: string, name: string, description?: string, whenToUse?: string,
+ *   content?: string, files?: Array<{path: string, sha256: string}>}} skill
+ * @returns {{key: string, name: string, sha256: string, files: Array<{path: string, sha256: string}>}}
+ */
+export function fingerprintSkill(skill) {
+  const name = String(skill?.name ?? '')
+  const files = (Array.isArray(skill?.files) ? skill.files : [])
+    .map((file) => ({ path: String(file?.path ?? ''), sha256: String(file?.sha256 ?? '') }))
+    .filter((file) => file.path.length > 0)
+    .sort((a, b) => a.path.localeCompare(b.path))
+  const material = canonicalize({
+    name,
+    description: String(skill?.description ?? ''),
+    whenToUse: String(skill?.whenToUse ?? ''),
+    content: String(skill?.content ?? ''),
+    files,
+  })
+  return {
+    key: String(skill?.key ?? name),
+    name,
+    sha256: digest(material),
+    files,
+  }
+}
+
+/**
+ * Memory-only Skill drift tracker. The first observation creates the baseline;
+ * a changed surface remains visible until the Host restarts. It never writes.
+ * @returns {{
+ *   observe: (fingerprints: Array<Record<string, any>>, at?: number) => Record<string, any>,
+ *   reset: () => void,
+ * }}
+ */
+export function createSkillDriftTracker() {
+  let baseline
+  let baselineAt
+  return {
+    observe(fingerprints, at = Date.now()) {
+      const current = new Map(fingerprints.map((fingerprint) => [fingerprint.key, fingerprint]))
+      const observedAt = new Date(at).toISOString()
+      if (baseline === undefined) {
+        baseline = current
+        baselineAt = observedAt
+        return {
+          mode: 'memory',
+          status: 'baseline-created',
+          baselineAt,
+          checked: current.size,
+          changed: [],
+          added: [],
+          removed: [],
+        }
+      }
+      const changed = []
+      const added = []
+      const removed = []
+      for (const [key, fingerprint] of current) {
+        const previous = baseline.get(key)
+        if (previous === undefined) {
+          added.push({
+            name: fingerprint.name,
+            sha256: fingerprint.sha256,
+            files: fingerprint.files ?? [],
+          })
+          continue
+        }
+        if (previous.sha256 === fingerprint.sha256) continue
+        const previousFiles = new Map((previous.files ?? []).map((file) => [file.path, file.sha256]))
+        const currentFiles = new Map((fingerprint.files ?? []).map((file) => [file.path, file.sha256]))
+        const changedFiles = []
+        const addedFiles = []
+        for (const [path, sha256] of currentFiles) {
+          if (!previousFiles.has(path)) addedFiles.push({ path, sha256 })
+          else if (previousFiles.get(path) !== sha256) {
+            changedFiles.push({ path, sha256, previousSha256: previousFiles.get(path) })
+          }
+        }
+        const removedFiles = [...previousFiles]
+          .filter(([path]) => !currentFiles.has(path))
+          .map(([path, previousSha256]) => ({ path, previousSha256 }))
+        changed.push({
+          name: fingerprint.name,
+          sha256: fingerprint.sha256,
+          previousSha256: previous.sha256,
+          changedFiles,
+          addedFiles,
+          removedFiles,
+        })
+      }
+      for (const [key, previous] of baseline) {
+        if (!current.has(key)) {
+          removed.push({
+            name: previous.name,
+            previousSha256: previous.sha256,
+          })
+        }
+      }
+      return {
+        mode: 'memory',
+        status: changed.length > 0 || added.length > 0 || removed.length > 0 ? 'changed' : 'unchanged',
+        baselineAt,
+        checked: current.size,
+        changed,
+        added,
+        removed,
+      }
+    },
+    reset() {
+      baseline = undefined
+      baselineAt = undefined
+    },
+  }
+}
+
+/**
  * Collect fingerprints from a Host context, used by the explicit baseline
  * write route. Missing tools is an error rather than an empty baseline.
  * @param {object} ctx

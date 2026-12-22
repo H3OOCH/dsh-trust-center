@@ -36,7 +36,7 @@ Trust Center 把这些信号变成可读、可截图、可导出的证据列表�
 
 ## 安装
 
-从 npm 安装当前正式版（0.2.2）：
+从 npm 安装当前正式版（0.3.0）：
 
 ```bash
 dsh plugin --profile web add dsh-trust-center
@@ -45,16 +45,16 @@ dsh plugin --profile web add dsh-trust-center
 固定版本：
 
 ```bash
-dsh plugin --profile web add dsh-trust-center@0.2.2
+dsh plugin --profile web add dsh-trust-center@0.3.0
 ```
 
 如果 npm 不可用，也可以从 GitHub 安装同一版本：
 
 ```bash
-dsh plugin --profile web add github:H3OOCH/dsh-trust-center#v0.2.2
+dsh plugin --profile web add github:H3OOCH/dsh-trust-center#v0.3.0
 ```
 
-> npm `latest` 是 **0.2.2**，包含 tool fingerprint / drift / 可选 baseline。
+> npm `latest` 是 **0.3.0**，包含 tool fingerprint / drift、可选 MCP baseline 和 Skill 引用文件审计。
 > 旧的 `0.0.0-stage` 是已弃用占位版本，不要手工指定。
 
 重启 DSH Web，左侧栏会出现 **信任中心 / Trust Center** 图标。
@@ -75,7 +75,7 @@ dsh plugin --profile web add link:D:/path/to/dsh-trust-center
 
 - **概览**：风险分、等级、高/中/低风险数量、扫描覆盖范围；
 - **MCP 工具**：按服务器分组，显示工具数、上下文 token 估算、能力标签和风险信号；
-- **Skills**：显示来源、路径、字符数、token 估算和风险信号；
+- **Skills**：显示来源、路径、引用文件、字符数、token 估算和风险信号；
 - 每条信号可展开：字段、行号、有界文本片段、建议和规则 ID；
 - 右上角重新扫描；
 - 面板底部列出扫描边界和隐私说明。
@@ -113,12 +113,27 @@ trust_scan
 ### Skills
 
 - Skill 摘要、`whenToUse` 和正文；
+- 安全范围允许的相对本地引用文件（例如 `templates/report.md`），扫描其正文并给出文件级证据；
 - 提示注入与隐藏字符；
 - 隐藏 HTML 注释；
 - 破坏性/远程执行类命令示例；
 - 凭据和敏感路径访问；
 - 正文过大造成的上下文成本；
 - 来源与路径展示（路径会尽量脱敏为 `~/...`）。
+
+### Skill 上下文图
+
+Skill 正文经常只是一个入口，真正的交付要求放在引用的模板或指南里。0.3.0 会：
+
+- 从 Skill 入口正文提取相对本地引用；
+- 只跟随 **Skill 目录内**、且不会逃出目录的相对路径；
+- 最多读取 24 个文件、2 层引用、单文件 256 KB、总量 512 KB；
+- 拒绝绝对路径、目录外路径、符号链接、二进制文件和超限文件；
+- 在报告中显示引用文件路径、大小、SHA-256、token 估算和 finding；
+- 对无法读取或跳过的引用给出 `skill-reference-*` 告警；
+- 文件正文留在 Host，浏览器只收到元数据和有界证据片段。
+
+Skill 入口、元数据和引用文件哈希会形成一份内存指纹；同一 Host 进程内再次扫描时可以指出具体哪个文件发生了变化。目前这份 Skill 漂移是**内存基线**，不会自动写入 profile；持久化 baseline 仍只覆盖 MCP 工具。
 
 ## 风险分
 
@@ -149,8 +164,8 @@ MCP 服务器可能在审查后返回不同的 `tools/list`。插件会为每个
 
 - **审计只读**：不修改 MCP 配置、Skill 文件、会话或来源内容。
 - **可选基线写入**：只有你显式点击“记录当前基线/接受当前状态”时，才写入当前 profile 的 `<DSH_PROFILE_DIR>/trust-center/baseline.json`；文件是 hash-only 的。
-- **本机读取**：Host 侧读取当前运行时已经暴露的工具 schema 和 Skill 内容；不联网上传。
-- **最小化外发**：浏览器只收到计数、来源标识和有界证据片段；完整 Skill 正文不发送到浏览器。
+- **本机读取**：Host 侧读取当前运行时已经暴露的工具 schema、Skill 入口正文，以及安全范围内的 Skill 引用文件；不联网上传。
+- **最小化外发**：浏览器只收到计数、来源标识、文件哈希和有界证据片段；完整 Skill 正文和引用文件正文不发送到浏览器。
 - **Loopback only**：快照路由只接受 loopback Host 和 loopback peer，GET-only；基线写入路由也只接受 loopback POST；均无 CORS、`no-store`。
 - **无第三方运行时依赖**：包本身不依赖 npm 运行时库。
 
@@ -158,10 +173,10 @@ MCP 服务器可能在审查后返回不同的 `tools/list`。插件会为每个
 
 - MCP 服务器的 **instructions**、transport 和连接状态没有通过公开工具 API 暴露；本插件只能审计已注册工具的描述和 Schema。
 - MCP annotations（如 `readOnlyHint`、`destructiveHint`）是服务器声明，不是运行时验证证据。
-- 持久化基线只覆盖 MCP 工具，不覆盖 Skills；它记录的是观察到的指纹，不是服务器实际行为。
+- 持久化基线只覆盖 MCP 工具，不覆盖 Skills；它记录的是观察到的指纹，不是服务器实际行为。Skill 文件指纹目前只在当前 Host 进程内保存。
 - 一个 MCP 服务器如果没有任何已注册工具，本插件看不到它。
 - Skill 扫描覆盖已注册工作区；未被工作区注册的项目目录不在结果中。
-- Skill 扫描只读取 Skill 入口文件；正文里引用的本地文件（例如 `templates/report.md`）不会被读取或快照，发现引用时会给出告警。
+- Skill 只跟随目录内的相对文件引用；绝对路径、目录外、符号链接、二进制、超大和无法读取的文件会被跳过并告警。
 - 规则是启发式的，可能误报或漏报。请把结果当作复查起点，不要把它当作放行/拦截依据。
 - 不扫描插件包源码；插件供应链审计请使用专门的插件健康/安全工具。
 
@@ -202,6 +217,7 @@ node scripts/check.js
 - [规则目录](docs/rules.md)
 - [合成 MCP 案例](docs/case-study.md)
 - [测试用 MCP 建议](docs/testing-mcp.md)
+- [Skill 上下文图](docs/skill-context-graph.md)
 - [维护清单](docs/maintenance.md)
 - [dshbase 收录页](https://dshbase.com/plugins/dsh-trust-center/)
 - [dshfind 收录页](https://dshfind.com/zh/plugins/H3OOCH/dsh-trust-center)

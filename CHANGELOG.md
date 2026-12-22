@@ -1,8 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-22
 
-- Report local files referenced by a Skill body as **not scanned**; Skill scanning still reads only the entry file.
+### Added
+
+- **Skill context graph**: follow relative local files referenced by a Skill entry body, within the Skill directory only, with depth/file/size limits;
+- scan referenced files with the same trust heuristics and report file-level evidence (`file:<path>`);
+- show referenced file metadata (path, size, token estimate, SHA-256, findings) in the report and Skill card;
+- add **Skill file fingerprint drift** with changed/added/removed referenced files (memory baseline);
+- add `skill-reference-*` warnings for skipped/unreadable references.
+
+### Security
+
+- Reference resolution rejects absolute paths, traversal outside the Skill root, symlinks, binary files, oversized files, and unavailable paths;
+- referenced file bodies stay on the Host; only hashes, counters, and bounded evidence snippets reach the browser.
 
 ## 0.2.2 — 2026-11-06
 

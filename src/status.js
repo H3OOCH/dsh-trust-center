@@ -21,21 +21,22 @@ let cache
  * Build a fresh report.
  * @param {object} ctx
  * @param {{observe: Function}|undefined} [driftTracker]
+ * @param {{observe: Function}|undefined} [skillDriftTracker]
  * @returns {Promise<Record<string, any>>}
  */
-export async function buildStatus(ctx, driftTracker) {
-  return scanHarness(ctx, { driftTracker })
+export async function buildStatus(ctx, driftTracker, skillDriftTracker) {
+  return scanHarness(ctx, { driftTracker, skillDriftTracker })
 }
 
 /**
  * Return the latest snapshot or a refreshed one.
  * @param {object} ctx
- * @param {{refresh?: boolean, ttlMs?: number, now?: number, driftTracker?: {observe: Function}}} [options]
+ * @param {{refresh?: boolean, ttlMs?: number, now?: number, driftTracker?: {observe: Function}, skillDriftTracker?: {observe: Function}}} [options]
  * @returns {Promise<Record<string, any>>}
  */
-export async function cachedStatus(ctx, { refresh = false, ttlMs = CACHE_TTL_MS, now = Date.now(), driftTracker } = {}) {
+export async function cachedStatus(ctx, { refresh = false, ttlMs = CACHE_TTL_MS, now = Date.now(), driftTracker, skillDriftTracker } = {}) {
   if (!refresh && cache !== undefined && now - cache.at < ttlMs) return cache.value
-  const value = await buildStatus(ctx, driftTracker)
+  const value = await buildStatus(ctx, driftTracker, skillDriftTracker)
   cache = { at: now, value }
   return value
 }
@@ -143,15 +144,16 @@ function httpError(status, message) {
  * Mount the status route when the host has a web server.
  * @param {object} ctx - Host Cordis context.
  * @param {{observe: Function}|undefined} [driftTracker]
+ * @param {{observe: Function}|undefined} [skillDriftTracker]
  * @returns {void}
  */
-export function registerStatusRoute(ctx, driftTracker) {
+export function registerStatusRoute(ctx, driftTracker, skillDriftTracker) {
   ctx.inject(['webServer'], (webCtx) => {
     webCtx.effect(() => {
       const dispose = webCtx.webServer.register({
         kind: 'exact',
         path: STATUS_PATH,
-        handler: createStatusHandler((options) => cachedStatus(ctx, { ...options, driftTracker })),
+        handler: createStatusHandler((options) => cachedStatus(ctx, { ...options, driftTracker, skillDriftTracker })),
       })
       return () => dispose()
     }, 'dsh-trust-center: status route')

@@ -250,6 +250,48 @@ const RULE_COPY = Object.freeze({
       recommendation: 'Check the server connection and configuration; ignore this if the removal is expected.',
     },
   },
+  'skill-fingerprint-changed': {
+    category: 'drift',
+    severity: 'medium',
+    zh: {
+      title: 'Skill 文件与内存基线不一致',
+      detail: '该 Skill 的入口正文、元数据或引用的本地文件与本次 Host 启动后首次观察到的内容不同。',
+      recommendation: '检查变化文件，确认这是预期的模板或正文更新；必要时重新审查 Skill。此基线只在当前 Host 进程内有效。',
+    },
+    en: {
+      title: 'Skill files differ from the in-memory baseline',
+      detail: 'The Skill entry body, metadata, or a referenced local file differs from the first observation in this Host process.',
+      recommendation: 'Review the changed files and confirm the template or body update is expected. This baseline lasts for the current Host process only.',
+    },
+  },
+  'skill-fingerprint-new': {
+    category: 'drift',
+    severity: 'low',
+    zh: {
+      title: '发现基线中没有的 Skill',
+      detail: '该 Skill 在本次 Host 会话首次扫描后出现，尚未经过审查。',
+      recommendation: '检查该 Skill 的来源、正文和引用文件；确认是否需要启用。此基线只在当前 Host 进程内有效。',
+    },
+    en: {
+      title: 'Skill appeared after the in-memory baseline',
+      detail: 'This Skill appeared after the first scan in this Host session and has not been reviewed.',
+      recommendation: 'Review the Skill source, body, and referenced files before enabling it. This baseline lasts for the current Host process only.',
+    },
+  },
+  'skill-fingerprint-removed': {
+    category: 'drift',
+    severity: 'low',
+    zh: {
+      title: '基线中的 Skill 已消失',
+      detail: '之前观察到的 Skill 在本次扫描中不存在。确认这是预期的工作区或注册表变化。',
+      recommendation: '检查工作区、Skill 注册表和来源；如果移除是预期行为，可以忽略此提示。',
+    },
+    en: {
+      title: 'Skill from the baseline disappeared',
+      detail: 'A Skill observed earlier is absent from this scan. Confirm this is an intended workspace or registry change.',
+      recommendation: 'Check the workspace, Skill registry, and source; ignore this if the removal is expected.',
+    },
+  },
 })
 
 const PROMPT_PATTERNS = Object.freeze([
@@ -627,12 +669,65 @@ export function driftFindings(drift) {
 }
 
 /**
- * Scan one Skill summary plus its loaded body.
+ * Convert an in-memory Skill drift result into review findings.
+ * @param {{changed?: Array, added?: Array, removed?: Array, status?: string}|undefined} drift
+ * @returns {Array<Record<string, any>>}
+ */
+export function skillDriftFindings(drift) {
+  if (drift === undefined || drift.status !== 'changed') return []
+  const findings = []
+  for (const item of drift.changed ?? []) {
+    const refs = [
+      ...(item.changedFiles ?? []).map((file) => `${file.path} changed`),
+      ...(item.addedFiles ?? []).map((file) => `${file.path} added`),
+      ...(item.removedFiles ?? []).map((file) => `${file.path} removed`),
+    ]
+    const evidence = (refs.length > 0 ? refs : ['entry body or metadata changed'])
+      .slice(0, 5)
+      .map((snippet) => ({ field: 'files', snippet: truncate(snippet, 200) }))
+    findings.push(makeFinding({
+      surface: 'skill',
+      subject: `skill:${item.name}`,
+      subjectType: 'skill',
+      skill: item.name,
+      rule: 'skill-fingerprint-changed',
+      field: 'files',
+      evidence,
+    }))
+  }
+  for (const item of drift.added ?? []) {
+    findings.push(makeFinding({
+      surface: 'skill',
+      subject: `skill:${item.name}`,
+      subjectType: 'skill',
+      skill: item.name,
+      rule: 'skill-fingerprint-new',
+      field: 'files',
+      evidence: [],
+    }))
+  }
+  for (const item of drift.removed ?? []) {
+    findings.push(makeFinding({
+      surface: 'skill',
+      subject: `skill:${item.name}`,
+      subjectType: 'skill',
+      skill: item.name,
+      rule: 'skill-fingerprint-removed',
+      field: 'files',
+      evidence: [],
+    }))
+  }
+  return findings
+}
+
+/**
+ * Scan one Skill summary plus its loaded entry body and referenced files.
  * @param {Record<string, any>} summary - SkillSummary.
  * @param {Record<string, any>} definition - SkillDefinition (may equal summary with content).
+ * @param {Array<{path: string, content: string, bytes?: number, sha256?: string}>} [files]
  * @returns {{skill: Record<string, any>, findings: Array<Record<string, any>>}}
  */
-export function scanSkill(summary, definition) {  const name = String(summary?.name ?? definition?.name ?? 'unknown-skill')
+export function scanSkill(summary, definition, files = []) {  const name = String(summary?.name ?? definition?.name ?? 'unknown-skill')
   const content = typeof definition?.content === 'string' ? definition.content : ''
   const description = String(summary?.description ?? '')
   const whenToUse = String(summary?.whenToUse ?? '')
@@ -654,6 +749,13 @@ export function scanSkill(summary, definition) {  const name = String(summary?.n
       scanCommands: true,
       scanCredentials: true,
     }),
+    ...files.flatMap((file) => scanField({
+      ...base,
+      text: typeof file?.content === 'string' ? file.content : '',
+      field: `file:${String(file?.path ?? 'unknown')}`,
+      scanCommands: true,
+      scanCredentials: true,
+    })),
   ]
 
   if (content.length > OVERSIZED_SKILL) {
@@ -682,6 +784,15 @@ export function scanSkill(summary, definition) {  const name = String(summary?.n
       invocation: summary?.invocation ?? definition?.invocation,
       chars: content.length,
       tokens: estimateTokens(content),
+      referencedChars: files.reduce((sum, file) => sum + (typeof file?.content === 'string' ? file.content.length : 0), 0),
+      referencedTokens: files.reduce((sum, file) => sum + estimateTokens(file?.content), 0),
+      files: files.map((file) => ({
+        path: String(file?.path ?? 'unknown'),
+        bytes: Number.isFinite(file?.bytes) ? file.bytes : utf8Bytes(file?.content),
+        sha256: String(file?.sha256 ?? ''),
+        tokens: estimateTokens(file?.content),
+        findings: findings.filter((finding) => finding.field === `file:${String(file?.path ?? 'unknown')}`).length,
+      })),
       findings: findings.length,
     },
     findings,

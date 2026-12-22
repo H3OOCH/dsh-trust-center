@@ -84,6 +84,7 @@ window.__ModuleLoader__.load({
       path: '路径',
       tokens: '≈{n} token',
       chars: '{n} 字符',
+      referencedFiles: '{n} 引用文件',
       riskSignals: '{n} 条信号',
       highLower: '高',
       mediumLower: '中',
@@ -92,7 +93,7 @@ window.__ModuleLoader__.load({
       limitations: '边界与限制',
       warnings: '扫描告警',
       privacyTitle: '隐私与只读边界',
-      privacy: '报告只包含计数器、来源标识和有界文本片段。完整 Skill 正文不会发送到浏览器；本插件不会自动禁用 MCP 服务器或 Skill。只有显式记录基线时才会写入 hash-only profile 文件。',
+      privacy: '报告只包含计数器、来源标识和有界文本片段。完整 Skill 正文和引用文件正文不会发送到浏览器；本插件不会自动禁用 MCP 服务器或 Skill。只有显式记录基线时才会写入 hash-only profile 文件。',
       heuristics: '启发式审计：风险分只用于排序注意力，不是安全认证，也不保证未被标记的内容是安全的。',
       driftTitle: '工具指纹变化',
       driftMemory: '仅内存基线：本次 Host 启动后首次扫描建立，重启后重置。',
@@ -100,6 +101,11 @@ window.__ModuleLoader__.load({
       driftAdded: '{n} 个新工具',
       driftRemoved: '{n} 个工具消失',
       driftReview: '服务器可能在审查后更改了 tools/list；请重新检查描述与 Schema。',
+      skillDriftTitle: 'Skill 文件指纹变化',
+      skillDriftChanged: '{n} 个 Skill 变化',
+      skillDriftAdded: '{n} 个新 Skill',
+      skillDriftRemoved: '{n} 个 Skill 消失',
+      skillDriftReview: 'Skill 入口或引用文件可能被更新；请检查变化文件后再决定是否继续使用。',
       baselineTitle: '工具基线',
       baselineFile: '已保存到当前 profile；只包含服务器名、工具名和 SHA-256。',
       baselineMemory: '仅内存基线；不会跨重启保存。点击记录后才写入 profile 文件。',
@@ -180,6 +186,7 @@ window.__ModuleLoader__.load({
       path: 'Path',
       tokens: '≈{n} tokens',
       chars: '{n} chars',
+      referencedFiles: '{n} files',
       riskSignals: '{n} signals',
       highLower: 'high',
       mediumLower: 'medium',
@@ -188,7 +195,7 @@ window.__ModuleLoader__.load({
       limitations: 'Limits',
       warnings: 'Scan warnings',
       privacyTitle: 'Privacy & read-only boundary',
-      privacy: 'The report contains counters, provenance identifiers, and bounded text excerpts. Full Skill bodies never reach the browser; this plugin never disables an MCP server or Skill automatically. A hash-only profile file is written only when you explicitly record a baseline.',
+      privacy: 'The report contains counters, provenance identifiers, and bounded text excerpts. Full Skill bodies and referenced file bodies never reach the browser; this plugin never disables an MCP server or Skill automatically. A hash-only profile file is written only when you explicitly record a baseline.',
       heuristics: 'Heuristic review: the risk score ranks attention, not security certification, and does not prove unflagged content safe.',
       driftTitle: 'Tool fingerprint changed',
       driftMemory: 'In-memory baseline only: recorded on the first scan after this Host started; resets on restart.',
@@ -196,6 +203,11 @@ window.__ModuleLoader__.load({
       driftAdded: '{n} new tools',
       driftRemoved: '{n} removed tools',
       driftReview: 'The server may have changed tools/list after review; inspect the current descriptions and schemas again.',
+      skillDriftTitle: 'Skill fingerprint changed',
+      skillDriftChanged: '{n} changed Skills',
+      skillDriftAdded: '{n} new Skills',
+      skillDriftRemoved: '{n} removed Skills',
+      skillDriftReview: 'The Skill entry or a referenced file may have changed; inspect the changed files before continuing.',
       baselineTitle: 'Tool baseline',
       baselineFile: 'Saved to this profile; contains only server names, tool names, and SHA-256.',
       baselineMemory: 'In-memory baseline only; not retained across restarts. Click record to write a profile file.',
@@ -543,6 +555,7 @@ window.__ModuleLoader__.load({
             h('div', { key: 'meta', style: { marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' } }, [
               h(Pill, { key: 'source' }, skill.source),
               h(Pill, { key: 'tokens' }, fill(t('tokens'), { n: formatNumber(skill.tokens) })),
+              skill.files?.length > 0 ? h(Pill, { key: 'files' }, fill(t('referencedFiles'), { n: formatNumber(skill.files.length) })) : null,
               skill.findings > 0 ? h(Pill, { key: 'f', tone: COLORS.medium, strong: true }, fill(t('riskSignals'), { n: skill.findings })) : null,
             ]),
             skill.path ? h('div', { key: 'path', style: { marginTop: 6, fontSize: 10.5, color: COLORS.muted, fontFamily: 'var(--dsw-font-mono, monospace)', overflowWrap: 'anywhere' } }, skill.path) : null,
@@ -622,6 +635,39 @@ window.__ModuleLoader__.load({
           ].filter(Boolean).join(' · ')),
         names.length > 0 ? h('div', { key: 'names', style: { marginTop: 3, fontSize: 10.5, color: COLORS.muted, overflowWrap: 'anywhere' } }, names.join(' · ')) : null,
         h('div', { key: 'hint', style: { marginTop: 4, fontSize: 10.5, color: COLORS.muted, lineHeight: 1.5 } }, t('driftReview')),
+      ])
+    }
+
+    function SkillDriftNotice({ drift, t }) {
+      if (!drift || drift.status !== 'changed') return null
+      const changed = drift.changed ?? []
+      const added = drift.added ?? []
+      const removed = drift.removed ?? []
+      const names = [
+        ...changed.flatMap((item) => [
+          ...(item.changedFiles ?? []).map((file) => `${item.name}:${file.path}`),
+          ...(item.addedFiles ?? []).map((file) => `${item.name}:${file.path}`),
+          ...(item.removedFiles ?? []).map((file) => `${item.name}:${file.path}`),
+        ]),
+        ...changed.filter((item) => !item.changedFiles?.length && !item.addedFiles?.length && !item.removedFiles?.length).map((item) => item.name),
+        ...added.map((item) => item.name),
+        ...removed.map((item) => item.name),
+      ].slice(0, 6)
+      return h('div', {
+        style: { ...card, marginTop: 10, padding: '12px 14px', borderColor: COLORS.medium, background: COLORS.base },
+      }, [
+        h('div', { key: 'head', style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } }, [
+          h('strong', { key: 't', style: { fontSize: 12.5 } }, t('skillDriftTitle')),
+          h('span', { key: 'm', style: { fontSize: 10.5, color: COLORS.muted } }, t('driftMemory')),
+        ]),
+        h('div', { key: 'counts', style: { marginTop: 4, fontSize: 11.5, color: COLORS.text } },
+          [
+            changed.length > 0 ? fill(t('skillDriftChanged'), { n: changed.length }) : null,
+            added.length > 0 ? fill(t('skillDriftAdded'), { n: added.length }) : null,
+            removed.length > 0 ? fill(t('skillDriftRemoved'), { n: removed.length }) : null,
+          ].filter(Boolean).join(' · ')),
+        names.length > 0 ? h('div', { key: 'names', style: { marginTop: 3, fontSize: 10.5, color: COLORS.muted, overflowWrap: 'anywhere' } }, names.join(' · ')) : null,
+        h('div', { key: 'hint', style: { marginTop: 4, fontSize: 10.5, color: COLORS.muted, lineHeight: 1.5 } }, t('skillDriftReview')),
       ])
     }
 
@@ -767,6 +813,8 @@ window.__ModuleLoader__.load({
           }, [h('span', { key: 'i', style: { color: COLORS.medium } }, '◆'), h('span', { key: 't' }, t('heuristics'))]),
 
           h(DriftNotice, { key: 'drift', drift: data.drift, t }),
+
+          h(SkillDriftNotice, { key: 'skill-drift', drift: data.skillDrift, t }),
 
           h(BaselineBar, {
             key: 'baseline',

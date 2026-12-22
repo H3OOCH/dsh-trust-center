@@ -21,6 +21,10 @@ content. Findings are heuristics, not proof of safety.
 | `missing-description` | low | schema-hygiene | A tool has no description. | A private tool with an obvious name. |
 | `many-tools` | low | context-bloat | One server exposes many tools. | A server intentionally split only by task. |
 
+Skill findings from referenced files use `file:<relative-path>` in the evidence
+field. The entry body is still scanned as `content`; absolute paths, traversal,
+symlinks, binaries, and oversized files are not followed.
+
 ## Drift rules
 
 These only run when a fingerprint baseline exists.
@@ -30,6 +34,12 @@ These only run when a fingerprint baseline exists.
 | `tool-fingerprint-changed` | medium | A tool’s name/description/schema changed from the baseline. |
 | `tool-fingerprint-new` | low | A tool appeared after the baseline was recorded. |
 | `tool-fingerprint-removed` | low | A tool from the baseline is absent from the current scan. |
+| `skill-fingerprint-changed` | medium | A Skill entry/metadata or referenced local file changed from the in-memory baseline. |
+| `skill-fingerprint-new` | low | A Skill appeared after the in-memory baseline was recorded. |
+| `skill-fingerprint-removed` | low | A Skill from the in-memory baseline is absent from the current scan. |
+
+Tool drift can use the optional profile file baseline. Skill drift currently
+uses an in-memory baseline only and resets when the Host restarts.
 
 ## Annotations
 

@@ -11,7 +11,7 @@
  */
 
 import { formatReportZh, scanHarness } from './scanner.js'
-import { createDriftTracker } from './fingerprint.js'
+import { createDriftTracker, createSkillDriftTracker } from './fingerprint.js'
 import { createBaselineStore } from './baseline.js'
 import { registerBaselineRoute, registerStatusRoute, invalidateStatus } from './status.js'
 
@@ -21,8 +21,9 @@ export const inject = []
 export function apply(ctx) {
   const baselineStore = createBaselineStore()
   const driftTracker = createDriftTracker({ store: baselineStore })
+  const skillDriftTracker = createSkillDriftTracker()
   try {
-    registerStatusRoute(ctx, driftTracker)
+    registerStatusRoute(ctx, driftTracker, skillDriftTracker)
     registerBaselineRoute(ctx, driftTracker, baselineStore)
     ctx.on?.('tools/change', () => invalidateStatus())
     ctx.on?.('skills/change', () => invalidateStatus())
@@ -32,7 +33,7 @@ export function apply(ctx) {
 
   try {
     ctx.inject?.(['tools'], (toolsCtx) => {
-      registerTool(toolsCtx, driftTracker)
+      registerTool(toolsCtx, driftTracker, skillDriftTracker)
     })
   } catch (error) {
     safeLog(ctx, 'warn', `[dsh-trust-center] agent tool unavailable: ${messageOf(error)}`)
@@ -42,12 +43,12 @@ export function apply(ctx) {
   return undefined
 }
 
-function registerTool(ctx, driftTracker) {
+function registerTool(ctx, driftTracker, skillDriftTracker) {
   if (typeof ctx.tools?.register !== 'function') return
   try {
     ctx.tools.register({
       name: 'trust_scan',
-      description: 'Audit the MCP tools and Skills that are currently visible to this agent for trust signals: prompt-injection language, hidden Unicode or HTML comments, dangerous command/credential patterns, oversized schemas or Skill bodies, and approximate context cost. Read-only; it never disables or edits a source. Use when the user asks to audit MCP servers, tool descriptions, Skills, prompt injection, hidden instructions, or context bloat.',
+      description: 'Audit the MCP tools and Skills that are currently visible to this agent for trust signals: prompt-injection language, hidden Unicode or HTML comments, dangerous command/credential patterns, oversized schemas or Skill bodies, approximate context cost, and safely resolved local files referenced by Skill bodies. Read-only; it never disables or edits a source. Use when the user asks to audit MCP servers, tool descriptions, Skills, Skill templates, prompt injection, hidden instructions, or context bloat.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -64,7 +65,7 @@ function registerTool(ctx, driftTracker) {
         render: (_args, value) => [{ type: 'text', text: value }],
       },
       async execute(args = {}) {
-        const report = await scanHarness(ctx, { driftTracker })
+        const report = await scanHarness(ctx, { driftTracker, skillDriftTracker })
         return args.format === 'json' ? JSON.stringify(report, null, 2) : formatReportZh(report)
       },
     })

@@ -19,6 +19,9 @@ remaining decisions.
 - C: host-provided storage is still a future option.
 - Annotations are excluded from the trust identity and the report states that
   `readOnlyHint` / `destructiveHint` are server-declared claims.
+- 0.3.0 adds a separate **in-memory** Skill drift tracker for Skill entry
+  bodies and safely referenced files. It is shown as `skillDrift`; it never
+  writes to this baseline file. Persistent Skill baselines remain future work.
 
 ## Problem
 
